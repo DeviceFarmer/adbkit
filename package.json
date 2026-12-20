@@ -66,6 +66,10 @@
     "type": "git",
     "url": "git+https://github.com/DeviceFarmer/adbkit.git"
   },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/koral--"
+  },
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "keycode": "node tasks/keycode.js",
