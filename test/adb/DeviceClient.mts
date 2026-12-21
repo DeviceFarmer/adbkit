@@ -47,6 +47,20 @@ describe('DeviceClient', function () {
       (err) => err,
     );
 
+  for (const [method, query, value] of [
+    ['getSerialNo', 'host-serial:abba:get-serialno', 'abba'],
+    ['getDevicePath', 'host-serial:abba:get-devpath', 'usb:1-1'],
+  ] as const) {
+    it(`${method}() should send '${query}' and resolve with the value`, async function () {
+      const ctx = setup();
+      const writes: string[] = [];
+      ctx.conn.getSocket().on('write', (chunk) => writes.push(chunk.toString()));
+      answer(ctx.conn, Protocol.OKAY, Protocol.encodeData(value).toString());
+      expect(await ctx.device[method]()).to.equal(value);
+      expect(writes.join('')).to.equal(Protocol.encodeData(query).toString());
+    });
+  }
+
   for (const method of ['waitBootComplete', 'waitForDevice']) {
     describe(`${method}({ signal })`, function () {
       it('should reject with the reason without connecting when already aborted', function () {
