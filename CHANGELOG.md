@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.2.2 (2026-12-21)
+
+* chore(deps-dev): bump typescript-eslint from 8.73.0 to 8.74.0 in the dev-dependencies group by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/603
+* chore(deps): bump node-forge from 1.4.3 to 1.4.4 by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/604
+* ci: test on Node.js 26 by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/605
+* chore(deps-dev): bump glob from 14.0.4 to 14.0.7 by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/606
+* chore(deps-dev): bump cross-spawn from 7.0.6 to 7.1.2 by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/607
+* Update minimatch to 11.0.10 in the lockfile by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/608
+* chore(deps-dev): bump the dev-dependencies group with 2 updates by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/609
+* chore: migrate funding and security policy from Tidelift to GitHub by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/610
+* fix(tcpusb): list the device's adb features in the connection banner by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/611
+* fix: make getSerialNo() ask for the serial number by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/612
+
+**Full Changelog**: https://github.com/DeviceFarmer/adbkit/compare/v4.2.1...v4.2.2
+
 ## 4.2.1 (2026-11-26)
 
 * fix(tcpusb): ack A_WRTE only after the device side took the bytes by @dlstjd0237 in https://github.com/DeviceFarmer/adbkit/pull/600
