@@ -7,10 +7,13 @@ import PacketModule from '../../../dist/src/adb/tcpusb/packet.js';
 import SocketModule from '../../../dist/src/adb/tcpusb/socket.js';
 import type SocketOptions from '../../../dist/src/SocketOptions.js';
 import MockDuplex from '../../mock/duplex.mts';
+import MockConnection from '../../mock/connection.mts';
+import ProtocolModule from '../../../dist/src/adb/protocol.js';
 
 const Client = ClientModule.default;
 const Packet = PacketModule.default;
 const Socket = SocketModule.default;
+const Protocol = ProtocolModule.default;
 
 interface Written {
   command: number;
@@ -191,7 +194,8 @@ describe('TcpUsb Socket delayed_ack', function () {
 });
 
 describe('TcpUsb Socket banner', function () {
-  async function banner(delayed: boolean): Promise<string> {
+  // Without a connection() the stub client can't tell the device's features, like a failing adb server.
+  async function banner(delayed: boolean, connection?: () => Promise<MockConnection>): Promise<string> {
     const { socket } = setup();
     const internals = socket as unknown as {
       delayedAck: boolean;
@@ -204,11 +208,79 @@ describe('TcpUsb Socket banner', function () {
         getProperties: () =>
           Promise.resolve({ 'ro.product.name': 'n', 'ro.product.model': 'm', 'ro.product.device': 'd' }),
       }),
+      connection,
     };
     const id = (await internals._deviceId()).toString();
     socket.end();
     return id;
   }
+
+  // An adb server that answers host-serial:serial:features with the given list.
+  const adbServer = (features: string) => () => {
+    const conn = new MockConnection();
+    conn.getSocket().on('write', (chunk: Buffer) => {
+      expect(chunk.toString()).to.equal(Protocol.encodeData('host-serial:serial:features').toString());
+      conn.getSocket().causeRead(Protocol.OKAY);
+      conn.getSocket().causeRead(Protocol.encodeData(features));
+      conn.getSocket().causeEnd();
+    });
+    return Promise.resolve(conn);
+  };
+  const device =
+    'shell_v2,cmd,abb_exec,abb,devraw,sendrecv_v2,openscreen_mdns,server_status,some_future_feature,delayed_ack';
+
+  it("should list the device's features that it relays", async function () {
+    expect(await banner(false, adbServer(device))).to.equal(
+      'device::ro.product.name=n;ro.product.model=m;ro.product.device=d;features=shell_v2,cmd,sendrecv_v2;\x00',
+    );
+  });
+
+  it("should add delayed_ack to the device's features when the client listed it", async function () {
+    expect(await banner(true, adbServer(device))).to.equal(
+      'device::ro.product.name=n;ro.product.model=m;ro.product.device=d;features=shell_v2,cmd,sendrecv_v2,delayed_ack;\x00',
+    );
+  });
+
+  it('should end its connection to the adb server', async function () {
+    let ended = 0;
+    const server = adbServer(device);
+    const counted = () =>
+      server().then((conn) => {
+        const end = conn.end.bind(conn);
+        conn.end = () => {
+          ended += 1;
+          return end();
+        };
+        return conn;
+      });
+    await banner(false, counted);
+    expect(ended).to.equal(1);
+  });
+
+  it('should list no features when the device has none it relays', async function () {
+    expect(await banner(false, adbServer('delayed_ack,server_status'))).to.equal(
+      'device::ro.product.name=n;ro.product.model=m;ro.product.device=d;\x00',
+    );
+  });
+
+  it('should fall back to its own features when the adb server fails', async function () {
+    const fail = () => {
+      const conn = new MockConnection();
+      conn.getSocket().on('write', () => {
+        conn.getSocket().causeRead(Protocol.FAIL);
+        conn.getSocket().causeRead(Protocol.encodeData("device 'serial' not found"));
+        conn.getSocket().causeEnd();
+      });
+      return Promise.resolve(conn);
+    };
+    expect(await banner(true, fail)).to.equal(
+      'device::ro.product.name=n;ro.product.model=m;ro.product.device=d;features=delayed_ack;\x00',
+    );
+    const refused = () => Promise.reject(new Error('connect ECONNREFUSED'));
+    expect(await banner(true, refused)).to.equal(
+      'device::ro.product.name=n;ro.product.model=m;ro.product.device=d;features=delayed_ack;\x00',
+    );
+  });
 
   it('should list delayed_ack as its own ;-terminated property', async function () {
     expect(await banner(true)).to.equal(

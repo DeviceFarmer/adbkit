@@ -14,6 +14,7 @@ import Service from './service';
 import ReverseStream from './reversestream';
 import SocketOptions from '../../SocketOptions';
 import ExtendedPublicKey from '../../ExtendedPublicKey';
+import { GetAdbFeaturesCommand } from '../command/host-serial';
 
 const debug = d('adb:tcpusb:socket');
 const UINT32_MAX = 0xffffffff;
@@ -24,6 +25,31 @@ const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
 const TOKEN_LENGTH = 20;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+// The device's adb features we list to the client as they are. Each one only changes what goes inside a stream
+// (a service name or a protocol such as shell v2 or sync v2), which we relay unchanged. delayed_ack is left out
+// because it changes our own packets: we negotiate it with the client. Host features (openscreen_mdns,
+// devicetracker_proto_format, server_status) don't describe a device. Unknown features stay off, as they may
+// change the packets too. abb, abb_exec and devraw stay off as well: STF's ADB gateway admits only a fixed set of
+// service names, and a client that saw them would send abb_exec:/abb:/dev-raw: services that it refuses. Without
+// abb_exec, adb still streams installs over exec:cmd.
+const RELAYED_FEATURES = [
+  'shell_v2',
+  'cmd',
+  'stat_v2',
+  'ls_v2',
+  'fixed_push_mkdir',
+  'apex',
+  'fixed_push_symlink_timestamp',
+  'remount_shell',
+  'track_app',
+  'sendrecv_v2',
+  'sendrecv_v2_brotli',
+  'sendrecv_v2_lz4',
+  'sendrecv_v2_zstd',
+  'sendrecv_v2_dry_run_send',
+  'push_sync',
+  'app_info',
+];
 
 // The DER prefix of a SHA-1 DigestInfo. adb signs the 20-byte token as if it were a SHA-1 digest.
 const SHA1_DIGEST_INFO = Buffer.from('3021300906052b0e03021a05000414', 'hex');
@@ -384,12 +410,25 @@ export default class Socket extends EventEmitter {
     return data.slice(0, -1); // Discard null byte at end
   }
 
+  /** The device's features that we relay, or none when the adb server can't tell. */
+  private _deviceFeatures(): Promise<string[]> {
+    return promiseTry(() => this.client.connection())
+      .then((conn) =>
+        new GetAdbFeaturesCommand(conn).execute(this.serial).finally(() => {
+          conn.end();
+        }),
+      )
+      .then((features) => features.filter((feature) => RELAYED_FEATURES.indexOf(feature) !== -1))
+      .catch((err) => {
+        debug(`Unable to load device features: ${err.message}`);
+        return [];
+      });
+  }
+
   private _deviceId(): Promise<Buffer> {
     debug('Loading device properties to form a standard device ID');
-    return this.client
-      .getDevice(this.serial)
-      .getProperties()
-      .then((properties) => {
+    return Promise.all([this.client.getDevice(this.serial).getProperties(), this._deviceFeatures()]).then(
+      ([properties, deviceFeatures]) => {
         const id = (function () {
           const ref = ['ro.product.name', 'ro.product.model', 'ro.product.device'];
           const results = [];
@@ -399,9 +438,11 @@ export default class Socket extends EventEmitter {
           }
           return results;
         })().join('');
+        const list = this.delayedAck ? [...deviceFeatures, 'delayed_ack'] : deviceFeatures;
         // ;-terminated like the properties: the client would read the NUL as part of the last value.
-        const features = this.delayedAck ? 'features=delayed_ack;' : '';
+        const features = list.length ? `features=${list.join(',')};` : '';
         return Buffer.from(`device::${id}${features}\x00`);
-      });
+      },
+    );
   }
 }
