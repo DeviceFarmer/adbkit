@@ -181,6 +181,19 @@ describe('RgbTransform', function () {
     stream.write(pixel.slice(3, 4));
     stream.end();
   });
+  it('should keep every pixel when a chunk completes the previous one', async function () {
+    const meta = { bpp: 32, red_offset: 16, green_offset: 8, blue_offset: 0, alpha_offset: 24 } as FramebufferMeta;
+    const transform = new RgbTransform(meta);
+    const source = Buffer.from(Array.from({ length: 16 }, (_, i) => i));
+    transform.write(source.subarray(0, 3));
+    transform.write(source.subarray(3, 8));
+    transform.end(source.subarray(8));
+    const chunks: Buffer[] = [];
+    for await (const chunk of transform) {
+      chunks.push(chunk);
+    }
+    expect([...Buffer.concat(chunks)]).to.eql([2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12]);
+  });
   return it('should transform a stream of multiple pixels', function (done) {
     const meta: FramebufferMeta = {
       bpp: 32,
