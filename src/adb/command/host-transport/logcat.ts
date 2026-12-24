@@ -12,7 +12,8 @@ export default class LogcatCommand extends Command<any> {
     // all events on all devices.
     cmd = 'logcat -B *:I 2>/dev/null';
     if (options.clear) {
-      cmd = `logcat -c 2>/dev/null && ${cmd}`;
+      // Android 8.0 sometimes fails to clear a buffer. Read the log anyway.
+      cmd = `logcat -c 2>/dev/null; ${cmd}`;
     }
     this._send(`shell:echo && ${cmd}`);
     return this.parser.readAscii(4).then((reply) => {

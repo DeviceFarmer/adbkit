@@ -26,12 +26,12 @@ describe('LogcatCommand', function () {
     });
     return cmd.execute();
   });
-  it("should send 'echo && logcat -c && logcat -B *:I' if options.clear is set", function () {
+  it("should send 'echo && logcat -c; logcat -B *:I' if options.clear is set", function () {
     const conn = new MockConnection();
     const cmd = new LogcatCommand(conn);
     conn.getSocket().on('write', function (chunk) {
       return expect(chunk.toString()).to.equal(
-        Protocol.encodeData('shell:echo && logcat -c 2>/dev/null && logcat -B *:I 2>/dev/null').toString(),
+        Protocol.encodeData('shell:echo && logcat -c 2>/dev/null; logcat -B *:I 2>/dev/null').toString(),
       );
     });
     setImmediate(function () {
