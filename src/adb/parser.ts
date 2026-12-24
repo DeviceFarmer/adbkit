@@ -133,7 +133,7 @@ export default class Parser {
       this.stream.end();
       // There is no 'end' to wait for, e.g. after a connection error.
       closeListener = () => resolve(true);
-      this._ifDestroyed(closeListener);
+      this._onDestroyed(closeListener);
     }).finally(() => {
       this.stream.removeListener('close', closeListener);
       this.stream.removeListener('readable', tryRead);
@@ -188,18 +188,18 @@ export default class Parser {
       readable();
       // It may have failed between two reads. Has no effect if the data it
       // still had was enough.
-      this._ifDestroyed(closeListener);
+      this._onDestroyed(closeListener);
     }).finally(() => cleanup?.());
   }
 
   /**
-   * Calls `callback` if the stream was destroyed before it ended, and so won't
-   * emit 'end' any more. Its 'error' can still be on its way, and would be
-   * unhandled without the caller's listener, so this waits until after it.
-   * The caller removes `callback` from 'close' once it has its result.
+   * Calls `callback` if the stream was destroyed before it ended, or once it
+   * is, and so won't emit 'end' any more. Its 'error' can still be on its way,
+   * and would be unhandled without the caller's listener, so this waits until
+   * after it. The caller removes `callback` from 'close' once it has its result.
    */
-  private _ifDestroyed(callback: () => void): void {
-    if (!this.stream.destroyed || this.stream.readableEnded) {
+  private _onDestroyed(callback: () => void): void {
+    if (this.stream.readableEnded) {
       return;
     }
     if (this.stream.closed) {
