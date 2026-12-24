@@ -1,6 +1,8 @@
 import Protocol from './protocol';
 import { Duplex } from 'stream';
 
+const RE_LENGTH = /^[0-9a-f]{4}$/i;
+
 class FailError extends Error {
   constructor(message: string) {
     super(`Failure: '${message}'`);
@@ -96,10 +98,16 @@ export default class Parser {
     if (this.ended) {
       return Promise.resolve<boolean>(true);
     }
+    if (this.stream.readableEnded) {
+      // The stream ended while nobody listened for 'end'.
+      this.stream.end();
+      return Promise.resolve<boolean>(true);
+    }
     let tryRead: () => void;
     let errorListener: (error: Error) => void;
     let endListener: () => void;
     let timeoutListener: () => void;
+    let closeListener: () => void;
     return new Promise<boolean>((resolve, reject) => {
       tryRead = () => {
         while (this.stream.read()) {
@@ -123,7 +131,11 @@ export default class Parser {
       this.stream.on('timeout', timeoutListener);
       this.stream.read(0);
       this.stream.end();
+      // There is no 'end' to wait for, e.g. after a connection error.
+      closeListener = () => resolve(true);
+      this._ifDestroyed(closeListener);
     }).finally(() => {
+      this.stream.removeListener('close', closeListener);
       this.stream.removeListener('readable', tryRead);
       this.stream.removeListener('error', errorListener);
       this.stream.removeListener('end', endListener);
@@ -162,6 +174,7 @@ export default class Parser {
       this.stream.on('timeout', timeoutListener);
       this.pending.add(reject);
       const abortListener = () => reject(signal.reason);
+      const closeListener = () => reject(this.stream.errored ?? new Error('Connection closed'));
       signal?.addEventListener('abort', abortListener, { once: true });
       cleanup = () => {
         signal?.removeEventListener('abort', abortListener);
@@ -169,10 +182,32 @@ export default class Parser {
         this.stream.removeListener('error', errorListener);
         this.stream.removeListener('end', end);
         this.stream.removeListener('timeout', timeoutListener);
+        this.stream.removeListener('close', closeListener);
         this.pending.delete(reject);
       };
       readable();
+      // It may have failed between two reads. Has no effect if the data it
+      // still had was enough.
+      this._ifDestroyed(closeListener);
     }).finally(() => cleanup?.());
+  }
+
+  /**
+   * Calls `callback` if the stream was destroyed before it ended, and so won't
+   * emit 'end' any more. Its 'error' can still be on its way, and would be
+   * unhandled without the caller's listener, so this waits until after it.
+   * The caller removes `callback` from 'close' once it has its result.
+   */
+  private _ifDestroyed(callback: () => void): void {
+    if (!this.stream.destroyed || this.stream.readableEnded) {
+      return;
+    }
+    if (this.stream.closed) {
+      // 'error' and 'close' come in the next tick, or have come already.
+      setImmediate(callback);
+    } else {
+      this.stream.once('close', callback);
+    }
   }
 
   public raw(): Duplex {
@@ -283,6 +318,10 @@ export default class Parser {
 
   public readValue(signal?: AbortSignal): Promise<Buffer> {
     return this.readAscii(4, signal).then((value) => {
+      if (!RE_LENGTH.test(value)) {
+        // Read as a number it could be NaN, and pass for an empty value.
+        return this.unexpected(value, 'a length of 4 hex digits');
+      }
       const length = Protocol.decodeLength(value);
       return this.readBytes(length, signal);
     });

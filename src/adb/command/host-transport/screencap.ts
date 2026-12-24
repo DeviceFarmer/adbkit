@@ -1,4 +1,5 @@
 import LineTransform from '../../linetransform';
+import { onSocketError, pipeSocket } from '../../piped';
 import Protocol from '../../protocol';
 import Parser from '../../parser';
 import Command from '../../command';
@@ -16,7 +17,9 @@ export default class ScreencapCommand extends Command<Duplex> {
             .then((chunk) => {
               transform = new LineTransform({ autoDetect: true });
               transform.write(chunk);
-              return this.parser.raw().pipe(transform);
+              const socket = this.parser.raw();
+              onSocketError(socket, transform, (err) => transform.destroy(err));
+              return pipeSocket(socket, transform);
             })
             .catch((err) => {
               if (err instanceof Parser.PrematureEOFError) {

@@ -1,4 +1,5 @@
 import LineTransform from '../../linetransform';
+import { pipeSocket } from '../../piped';
 import Protocol from '../../protocol';
 import Command from '../../command';
 
@@ -19,7 +20,8 @@ export default class LogcatCommand extends Command<any> {
     return this.parser.readAscii(4).then((reply) => {
       switch (reply) {
         case Protocol.OKAY:
-          return this.parser.raw().pipe(
+          return pipeSocket(
+            this.parser.raw(),
             new LineTransform({
               autoDetect: true,
             }),

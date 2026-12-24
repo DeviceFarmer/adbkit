@@ -700,7 +700,7 @@ For more information, check out the [adbkit-logcat][adbkit-logcat] documentation
     -   **clear** When `true`, clears logcat before opening the reader. Not set by default.
 -   **callback(err, logcat)** Optional. Use this or the returned `Promise`.
     -   **err** `null` when successful, `Error` otherwise.
-    -   **logcat** The Logcat client. Please see the [adbkit-logcat][adbkit-logcat] documentation for details.
+    -   **logcat** The Logcat client. Please see the [adbkit-logcat][adbkit-logcat] documentation for details. Call `logcat.end()` when you wish to stop; it also closes the connection. If the connection fails, `logcat` emits `error` and then `end`. Without an `error` listener on `logcat`, the client emits the `error` instead.
 -   Returns: `Promise`
 -   Resolves with: `logcat` (see callback)
 

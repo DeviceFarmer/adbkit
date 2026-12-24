@@ -41,9 +41,19 @@ export default class Connection extends EventEmitter {
         if (err.code === 'ECONNREFUSED' && !this.triedStarting) {
           debug("Connection was refused, let's try starting the server once");
           this.triedStarting = true;
-          return this.startServer().then(() => {
-            return this.connect();
-          });
+          return this.startServer().then(
+            () => this.connect(),
+            (startError) => {
+              // The caller asked for a connection, so report why there is none.
+              // With several addresses, as for localhost, the message is empty.
+              const refused = err.message || `connect ${err.code}`;
+              err.message = `${refused} (starting the ADB server failed: ${startError.message})`;
+              err.cause = startError;
+              // Puts the new message into the stack
+              Error.captureStackTrace(err);
+              throw err;
+            },
+          );
         } else {
           this.end();
           throw err;

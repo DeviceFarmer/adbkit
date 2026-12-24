@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import d from 'debug';
 import RgbTransform from '../../framebuffer/rgbtransform';
+import { checkConnected, onSocketError } from '../../piped';
 import Protocol from '../../protocol';
 import Command from '../../command';
 import { Readable } from 'stream';
@@ -41,6 +42,7 @@ export default class FrameBufferCommand extends Command<any> {
 
   _convert(meta: FramebufferMeta, format: string, raw?: Readable): Readable {
     debug(`Converting raw framebuffer stream into ${format.toUpperCase()}`);
+    checkConnected(this.parser.raw());
     switch (meta.format) {
       case 'rgb':
       case 'rgba':
@@ -57,6 +59,27 @@ export default class FrameBufferCommand extends Command<any> {
     if (raw) {
       raw.pipe(proc.stdin);
     }
+    const socket = this.parser.raw();
+    onSocketError(socket, proc.stdout, (err) => proc.stdout.destroy(err));
+    proc.stdin.on('error', (err) => {
+      // Only matters if gm failed: it may close its input once it has enough,
+      // and its output can still be waiting to be read.
+      const exited = (code: number | null) => {
+        if (code !== 0) {
+          proc.stdout.destroy(err);
+        }
+      };
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        exited(proc.exitCode);
+      } else {
+        proc.once('exit', exited);
+      }
+    });
+    proc.stdout.on('close', () => {
+      socket.unpipe();
+      socket.destroy();
+      proc.stdin.destroy();
+    });
     return proc.stdout;
   }
 
