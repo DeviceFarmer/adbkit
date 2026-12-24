@@ -495,6 +495,35 @@ describe('Parser', function () {
       });
     });
   });
+  describe('reads whose stream is destroyed meanwhile', function () {
+    for (const [name, reason, message] of [
+      ['without an error', undefined, 'Connection closed'],
+      ['with an error', new Error('gone'), 'gone'],
+    ] as const) {
+      it(`should reject when it is destroyed ${name}`, async function () {
+        const stream = new Stream.PassThrough();
+        const parser = new Parser(stream);
+        const reads = [parser.readAll(), parser.readBytes(4), parser.readLine()].map((read) =>
+          read.then(
+            () => 'resolved',
+            (err) => err.message,
+          ),
+        );
+        await new Promise(setImmediate);
+        stream.destroy(reason);
+        expect(await Promise.all(reads)).to.eql([message, message, message]);
+        expect(stream.listenerCount('close')).to.equal(0);
+      });
+    }
+    it('should settle a pending end()', async function () {
+      const stream = new Stream.Duplex({ read: () => undefined, write: (chunk, encoding, done) => done() });
+      const ending = new Parser(stream).end();
+      await new Promise(setImmediate);
+      stream.destroy();
+      expect(await ending).to.equal(true);
+      expect(stream.listenerCount('close')).to.equal(0);
+    });
+  });
   describe('unexpected(data, expected)', function () {
     return it('should reject with Parser.UnexpectedDataError', function (done) {
       const stream = new Stream.PassThrough();

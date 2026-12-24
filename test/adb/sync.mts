@@ -553,6 +553,20 @@ describe('Sync', function () {
       expect(await failed).to.be.an.instanceOf(Error);
       expectNoSocketListeners(socket, baseline);
     });
+    it("should emit only one 'error' when both the write and the read fail", async function () {
+      const conn = new MockConnection();
+      const socket = new SlowSocket();
+      conn.socket = socket;
+      conn.parser = new Parser(socket);
+      const events: string[] = [];
+      const transfer = new Sync(conn).pushStream(Stream.Readable.from([Buffer.alloc(SIZE)]), '/foo', 0o644);
+      transfer.on('error', () => events.push('error'));
+      transfer.on('close', () => events.push('close'));
+      await tick();
+      socket.destroy();
+      await tick();
+      expect(events).to.eql(['error', 'close']);
+    });
   });
   describe('cancel() after the transfer finished', function () {
     // Replies to the commands of one sync connection, in order.

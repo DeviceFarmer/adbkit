@@ -35,7 +35,7 @@ class RgbTransform extends Stream.Transform {
     let sourceCursor = 0;
     let targetCursor = 0;
     const target =
-      this._pixel_bytes === 3 ? this._buffer : Buffer.alloc(Math.max(4, (chunk.length / this._pixel_bytes) * 3));
+      this._pixel_bytes === 3 ? this._buffer : Buffer.alloc(Math.floor(this._buffer.length / this._pixel_bytes) * 3);
     while (this._buffer.length - sourceCursor >= this._pixel_bytes) {
       const r = this._buffer[sourceCursor + this._r_pos];
       const g = this._buffer[sourceCursor + this._g_pos];

@@ -293,6 +293,9 @@ export default class Sync extends EventEmitter {
     // and warnUnhandled turns that into a warning.
     let failed = false;
     const fail = (err: Error) => {
+      if (failed) {
+        return;
+      }
       failed = true;
       transfer.emit('error', err);
     };
