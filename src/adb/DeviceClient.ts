@@ -3,6 +3,7 @@ import Logcat from '@devicefarmer/adbkit-logcat';
 import Connection from './connection';
 import Sync from './sync';
 import Parser from './parser';
+import { onSocketError } from './piped';
 import ProcStat from './proc/stat';
 
 import { HostTransportCommand } from './command/host';
@@ -576,9 +577,20 @@ export default class DeviceClient {
    * @returns The Logcat client. Please see the [adbkit-logcat][adbkit-logcat] documentation for details.
    */
   public openLogcat(options: { clear?: boolean } = {}): Promise<Logcat> {
-    return this.transport()
-      .then((transport) => new LogcatCommand(transport).execute(options))
-      .then((stream) => Logcat.readStream(stream, { fixLineFeeds: false }));
+    return this.transport().then((transport) =>
+      new LogcatCommand(transport).execute(options).then((stream) => {
+        const reader = Logcat.readStream(stream, { fixLineFeeds: false });
+        // The reader itself always listens to the stream's errors, so look at
+        // the reader's own listeners.
+        onSocketError(transport.parser.raw(), reader, (err) => {
+          stream.end();
+          if (err) {
+            reader.emit('error', err);
+          }
+        });
+        return reader;
+      }),
+    );
   }
 
   /**
