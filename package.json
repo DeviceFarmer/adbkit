@@ -1,6 +1,6 @@
 {
   "name": "@devicefarmer/adbkit",
-  "version": "4.2.2",
+  "version": "4.2.3",
   "description": "A Typescript client for the Android Debug Bridge.",
   "keywords": [
     "adb",
