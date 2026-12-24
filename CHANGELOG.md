@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.2.3 (2026-12-24)
+
+* fix: read the log when clearing it fails by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/614
+
+**Full Changelog**: https://github.com/DeviceFarmer/adbkit/compare/v4.2.2...v4.2.3
+
 ## 4.2.2 (2026-12-21)
 
 * chore(deps-dev): bump typescript-eslint from 8.73.0 to 8.74.0 in the dev-dependencies group by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/603
