@@ -1,10 +1,11 @@
-import { spawn } from 'child_process';
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import d from 'debug';
 import RgbTransform from '../../framebuffer/rgbtransform';
 import { checkConnected, onSocketError } from '../../piped';
+import { warnUnhandled } from '../../promise';
 import Protocol from '../../protocol';
 import Command from '../../command';
-import { Readable } from 'stream';
+import { Duplex, DuplexOptions, Readable } from 'stream';
 import FramebufferMeta, { ColorFormat } from '../../../FramebufferMeta';
 import FramebufferStreamWithMeta from '../../../FramebufferStreamWithMeta';
 
@@ -18,20 +19,17 @@ export default class FrameBufferCommand extends Command<any> {
     return this.parser.readAscii(4).then((reply) => {
       switch (reply) {
         case Protocol.OKAY:
-          return this.parser.readBytes(52).then((header) => {
-            let stream: FramebufferStreamWithMeta;
-            const meta = this._parseHeader(header);
-            switch (format) {
-              case 'raw':
-                stream = this.parser.raw() as FramebufferStreamWithMeta;
-                stream.meta = meta;
-                return stream;
-              default:
-                stream = this._convert(meta, format) as FramebufferStreamWithMeta;
-                stream.meta = meta;
-                return stream;
-            }
-          });
+          return this._readHeader()
+            .then((header) => {
+              const meta = this._parseHeader(header);
+              const stream = format === 'raw' ? this.parser.raw() : this._convert(meta, format);
+              return Promise.resolve(stream).then((stream) => Object.assign(stream, { meta }));
+            })
+            .catch((err) => {
+              // Nobody gets the stream, so nobody else can close the connection.
+              this.parser.raw().destroy();
+              throw err;
+            });
         case Protocol.FAIL:
           return this.parser.readError();
         default:
@@ -40,47 +38,91 @@ export default class FrameBufferCommand extends Command<any> {
     });
   }
 
-  _convert(meta: FramebufferMeta, format: string, raw?: Readable): Readable {
+  /**
+   * Reads the header in the layout of version 1. Version 2, which newer
+   * Android versions send, has the color space after `bpp`.
+   */
+  private _readHeader(): Promise<Buffer> {
+    return this.parser.readBytes(52).then((header) => {
+      if (header.readUInt32LE(0) !== 2) {
+        return header;
+      }
+      return this.parser.readBytes(4).then((rest) => Buffer.concat([header.subarray(0, 8), header.subarray(12), rest]));
+    });
+  }
+
+  private _convert(meta: FramebufferMeta, format: string): Promise<Duplex> {
     debug(`Converting raw framebuffer stream into ${format.toUpperCase()}`);
-    checkConnected(this.parser.raw());
+    const socket = this.parser.raw();
+    checkConnected(socket);
+    let transform: RgbTransform | undefined;
     switch (meta.format) {
       case 'rgb':
       case 'rgba':
         break;
-      default: {
+      default:
         // Known to be supported by GraphicsMagick
         debug(`Silently transforming '${meta.format}' into 'rgb' for \`gm\``);
-        const transform = new RgbTransform(meta);
+        transform = new RgbTransform(meta);
         meta.format = 'rgb';
-        raw = this.parser.raw().pipe(transform);
-      }
     }
-    const proc = spawn('gm', ['convert', '-size', `${meta.width}x${meta.height}`, `${meta.format}:-`, `${format}:-`]);
-    if (raw) {
+    // Without the depth, a gm built for 16 bits per color expects 16 here too.
+    const size = `${meta.width}x${meta.height}`;
+    const proc = spawn('gm', ['convert', '-depth', '8', '-size', size, `${meta.format}:-`, `${format}:-`]);
+    // Either comes in the next tick, so the connection can't fail before it.
+    return new Promise<void>((resolve, reject) => {
+      proc.once('spawn', resolve);
+      proc.once('error', reject);
+    }).then(() => {
+      // gm may close its input early. Whether it failed is up to its exit code.
+      proc.stdin.on('error', () => undefined);
+      const output = this._output(proc);
+      onSocketError(socket, output, (err) => output.destroy(err));
+      output.on('close', () => {
+        socket.unpipe();
+        socket.destroy();
+        proc.stdin.destroy();
+      });
+      const raw: Readable = transform ? socket.pipe(transform) : socket;
       raw.pipe(proc.stdin);
-    }
-    const socket = this.parser.raw();
-    onSocketError(socket, proc.stdout, (err) => proc.stdout.destroy(err));
-    proc.stdin.on('error', (err) => {
-      // Only matters if gm failed: it may close its input once it has enough,
-      // and its output can still be waiting to be read.
-      const exited = (code: number | null) => {
-        if (code !== 0) {
-          proc.stdout.destroy(err);
-        }
-      };
-      if (proc.exitCode !== null || proc.signalCode !== null) {
-        exited(proc.exitCode);
-      } else {
-        proc.once('exit', exited);
+      return output;
+    });
+  }
+
+  /**
+   * The output of `gm`, which ends only if `gm` succeeded. Its stdout can't be
+   * handed out directly: it ends in either case, and Node.js discards what
+   * hasn't been read from it when the process exits.
+   */
+  private _output(proc: ChildProcessWithoutNullStreams): Duplex {
+    const { stdout, stderr } = proc;
+    const output = new Duplex({ writable: false, read: () => void stdout.resume() } as DuplexOptions);
+    stdout.on('data', (chunk) => {
+      if (!output.push(chunk)) {
+        stdout.pause();
       }
     });
-    proc.stdout.on('close', () => {
-      socket.unpipe();
-      socket.destroy();
-      proc.stdin.destroy();
+    let message = '';
+    stderr.on('data', (chunk) => {
+      message = (message + chunk).slice(0, 1000);
     });
-    return proc.stdout;
+    proc.on('close', (code, signal) => {
+      if (code === 0) {
+        output.push(null);
+      } else if (!output.destroyed) {
+        const reason = code === null ? `was killed by ${signal}` : `failed with exit code ${code}`;
+        const err = new Error(`gm ${reason}: ${message.trim()}`);
+        if (output.listenerCount('error') > 0) {
+          output.destroy(err);
+        } else {
+          // It would end the process.
+          warnUnhandled(err);
+          output.destroy();
+        }
+      }
+    });
+    output.on('close', () => stdout.destroy());
+    return output;
   }
 
   _parseHeader(header: Buffer): FramebufferMeta {
