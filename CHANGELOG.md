@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.3.0 (2026-12-27)
+
+* fix: report lost connections and malformed replies by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/616
+* fix: make framebuffer() conversions, version() and interrupted reads settle correctly by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/619
+* chore(deps): bump node-forge from 1.4.4 to 1.4.5 by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/618
+* chore(deps-dev): bump the dev-dependencies group with 5 updates by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/617
+* fix(sync): read a pulled file only as fast as its consumer by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/620
+
+**Full Changelog**: https://github.com/DeviceFarmer/adbkit/compare/v4.2.3...v4.3.0
+
 ## 4.2.3 (2026-12-24)
 
 * fix: read the log when clearing it fails by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/614
