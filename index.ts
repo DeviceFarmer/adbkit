@@ -31,6 +31,6 @@ export { default as StartServiceOptions, ExtraValue, ExtraObject, Extra } from '
 export { default as TrackerChangeSet } from './src/TrackerChangeSet';
 export { default as WithToString } from './src/WithToString';
 
-export { MonkeyClient, ShellOptions, WaitOptions } from './src/adb/DeviceClient';
+export { MonkeyClient, PullOptions, ShellOptions, SyncServiceOptions, WaitOptions } from './src/adb/DeviceClient';
 
 export { KeyCodes } from './src/adb/keycode';

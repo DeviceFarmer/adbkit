@@ -98,6 +98,26 @@ export interface ShellOptions {
   signal?: AbortSignal;
 }
 
+export interface SyncServiceOptions {
+  /**
+   * Gives up on opening the Sync connection: the returned promise rejects with
+   * `signal.reason` and the connection is closed. An already aborted signal
+   * rejects without connecting. Has no effect once the promise has resolved.
+   */
+  signal?: AbortSignal;
+}
+
+export interface PullOptions {
+  /**
+   * Aborts the pull. Before `pull()` resolves, the returned promise rejects
+   * with `signal.reason` and the connection is closed. Afterwards, the
+   * transfer is destroyed with `signal.reason`: it emits `'error'` and then
+   * `'close'`, and the connection is closed. An already aborted signal rejects
+   * without connecting.
+   */
+  signal?: AbortSignal;
+}
+
 /**
  * Connects, then runs `run` on the connection until it settles or `signal`
  * aborts. An abort rejects with `signal.reason` right away, even while
@@ -739,10 +759,15 @@ export default class DeviceClient {
   /**
    * Establishes a new Sync connection that can be used to push and pull files. This method provides the most freedom and the best performance for repeated use, but can be a bit cumbersome to use. For simple use cases, consider using `device.stat()`, `device.push()` and `device.pull()`.
    *
+   * @param options Optional. `signal` gives up on opening the connection, for example when ADB doesn't answer: the promise rejects with `signal.reason` and the connection is closed. It has no effect once the promise has resolved.
    * @returns The Sync client. See below for details. Call `sync.end()` when done.
    */
-  public syncService(): Promise<Sync> {
-    return this.transport().then((transport) => new SyncCommand(transport).execute());
+  public syncService(options: SyncServiceOptions = {}): Promise<Sync> {
+    return abortable(
+      options?.signal,
+      () => this.connection(),
+      (conn) => this.selectTransport(conn).then(() => new SyncCommand(conn).execute()),
+    );
   }
 
   /**
@@ -773,12 +798,20 @@ export default class DeviceClient {
    * A convenience shortcut for `sync.pull()`, mainly for one-off use cases. The connection cannot be reused, resulting in poorer performance over multiple calls. However, the Sync client will be closed automatically for you, so that's one less thing to worry about.
    *
    * @param path See `sync.pull()` for details.
+   * @param options Optional. `signal` aborts the pull. Before the promise resolves, it rejects with `signal.reason` and the connection is closed. After it resolves, the transfer is destroyed with `signal.reason` (it emits `'error'`, then `'close'`), which also closes the connection.
    *
    * @returns A `PullTransfer` instance.
    */
-  public pull(path: string): Promise<PullTransfer> {
-    // 'close' follows both 'end' and 'error'.
-    return this.syncService().then((sync) => sync.pull(path).on('close', () => sync.end()));
+  public pull(path: string, options: PullOptions = {}): Promise<PullTransfer> {
+    const signal = options?.signal;
+    return this.syncService({ signal }).then((sync) => {
+      // 'close' follows both 'end' and 'error'.
+      const transfer = sync.pull(path).on('close', () => sync.end());
+      if (signal) {
+        destroyOnAbort(signal, transfer);
+      }
+      return transfer;
+    });
   }
 
   /**
