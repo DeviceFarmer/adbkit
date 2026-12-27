@@ -752,11 +752,13 @@ Opens a direct TCP connection to a port on the device, without any port forwardi
 -   Returns: `Promise`
 -   Resolves with: `conn` (see callback)
 
-#### device.pull(path)
+#### device.pull(path[, options])
 
 A convenience shortcut for `sync.pull()`, mainly for one-off use cases. The connection cannot be reused, resulting in poorer performance over multiple calls. However, the Sync client will be closed automatically for you, so that's one less thing to worry about.
 
 -   **path** See `sync.pull()` for details.
+-   **options** Optional. The following options are supported:
+    -   **signal** An [`AbortSignal`][node-abortsignal] that aborts the pull. Before the promise resolves, it rejects with `signal.reason` and the connection is closed; an already aborted signal rejects without connecting. After the promise resolves, the abort destroys `transfer` with `signal.reason`: it emits `'error'`, then `'close'`, and the connection is closed. `AbortSignal.timeout(ms)` therefore limits the whole pull, not only opening it.
 -   **callback(err, transfer)** Optional. Use this or the returned `Promise`.
     -   **err** `null` when successful, `Error` otherwise.
     -   **transfer** A `PullTransfer` instance (see below)
@@ -1005,10 +1007,12 @@ A convenience shortcut for `sync.stat()`, mainly for one-off use cases. The conn
 -   Returns: `Promise`
 -   Resolves with: See `sync.stat()` for details.
 
-#### device.syncService()
+#### device.syncService([options])
 
 Establishes a new Sync connection that can be used to push and pull files. This method provides the most freedom and the best performance for repeated use, but can be a bit cumbersome to use. For simple use cases, consider using `device.stat()`, `device.push()` and `device.pull()`.
 
+-   **options** Optional. The following options are supported:
+    -   **signal** An [`AbortSignal`][node-abortsignal] that gives up on opening the connection, for example when ADB doesn't answer. The promise then rejects with `signal.reason` and the connection is closed. It has no effect once the promise has resolved; use `sync.end()` then.
 -   **callback(err, sync)** Optional. Use this or the returned `Promise`.
     -   **err** `null` when successful, `Error` otherwise.
     -   **sync** The Sync client. See below for details. Call `sync.end()` when done.
@@ -1202,6 +1206,8 @@ Cancels the transfer by ending both the stream that is being pushed and the sync
 ### PullTransfer
 
 `PullTransfer` is a [`Stream`][node-stream]. To save it to a file, use [`stream.pipeline()`][node-stream] with [`fs.createWriteStream()`][node-fs], as in the example above. `pipeline()` reports a failed pull and closes the file; `transfer.pipe()` does neither.
+
+The file is read from the device only as fast as you read the transfer, so `progress` stops while nobody reads it. If you don't need the data, call `transfer.resume()`.
 
 List of events:
 

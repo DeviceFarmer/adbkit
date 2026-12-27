@@ -424,7 +424,7 @@ describe('Sync', function () {
     });
     it('should neither emit nor warn when the consumer destroys the transfer early', async function () {
       const conn = new MockConnection();
-      Sinon.spy(conn, 'end');
+      Sinon.spy(conn, 'destroy');
       const sync = new Sync(conn);
       const emitWarning = Sinon.stub(process, 'emitWarning');
       try {
@@ -438,7 +438,7 @@ describe('Sync', function () {
         expect(transfer.destroyed).to.be.true;
         expect(errors).to.eql([]);
         expect(emitWarning).to.not.have.been.called;
-        expect(conn.end).to.have.been.called;
+        expect(conn.destroy).to.have.been.called;
       } finally {
         emitWarning.restore();
       }
@@ -785,11 +785,11 @@ describe('Sync', function () {
     });
     it('should end a pull transfer and its connection', function (done) {
       const conn = new MockConnection();
-      Sinon.spy(conn, 'end');
+      Sinon.spy(conn, 'destroy');
       const sync = new Sync(conn);
       const transfer = sync.pull('foo');
       transfer.on('finish', function () {
-        expect(conn.end).to.have.been.called;
+        expect(conn.destroy).to.have.been.called;
         done();
       });
       transfer.on('error', done);

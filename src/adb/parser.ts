@@ -1,4 +1,5 @@
 import Protocol from './protocol';
+import type { Socket } from 'net';
 import { Duplex } from 'stream';
 
 const RE_LENGTH = /^[0-9a-f]{4}$/i;
@@ -59,6 +60,7 @@ type Reject = (err: Error) => void;
 interface ReadHandlers {
   readable: () => void;
   end: () => void;
+  timeout?: () => void;
 }
 
 export default class Parser {
@@ -162,12 +164,14 @@ export default class Parser {
     }
     let cleanup: (() => void) | undefined;
     return new Promise<T>((resolve, reject) => {
-      const { readable, end } = handlers(resolve, reject);
+      const { readable, end, timeout } = handlers(resolve, reject);
       const errorListener = (err: Error) => reject(err);
-      const timeoutListener = () => {
-        this.stream.end();
-        reject(new Parser.TimeoutError());
-      };
+      const timeoutListener =
+        timeout ??
+        (() => {
+          this.stream.end();
+          reject(new Parser.TimeoutError());
+        });
       this.stream.on('readable', readable);
       this.stream.on('error', errorListener);
       this.stream.on('end', end);
@@ -300,6 +304,43 @@ export default class Parser {
       }),
       signal,
     );
+  }
+
+  /**
+   * Resolves once `targetStream` can take more data, and leaves the data that
+   * arrives until then unread, so that the remote stops sending. Meanwhile it
+   * watches the stream like a read does: a lost connection rejects it.
+   */
+  public waitForDrain(targetStream: Duplex, signal?: AbortSignal): Promise<void> {
+    // After the stream has ended, let the next read report it.
+    if (!targetStream.writableNeedDrain || this.stream.readableEnded) {
+      return Promise.resolve();
+    }
+    let proceed: () => void = () => undefined;
+    return this._read<void>((resolve) => {
+      proceed = () => resolve();
+      targetStream.on('drain', proceed);
+      // Once destroyed, it never drains.
+      targetStream.on('close', proceed);
+      return {
+        readable: () => undefined,
+        end: () => {
+          // The next read reports it.
+          this.ended = true;
+          resolve();
+        },
+        // The remote is only quiet because nothing is read.
+        timeout: () => undefined,
+      };
+    }, signal).finally(() => {
+      targetStream.removeListener('drain', proceed);
+      targetStream.removeListener('close', proceed);
+      // The wait doesn't count as idle time for the reads that follow.
+      const socket = this.stream as Socket;
+      if (socket.timeout) {
+        socket.setTimeout(socket.timeout);
+      }
+    });
   }
 
   public readError(signal?: AbortSignal): Promise<never> {
