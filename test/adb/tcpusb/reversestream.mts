@@ -11,11 +11,13 @@ function setup(delayedAck: boolean, open = true) {
     delayedAck,
     maxPayload: 4096,
     write: (chunk: Buffer) => written.push(chunk),
+    canWrite: () => true,
     removeService: () => undefined,
   };
   const pending: Array<(err?: Error | null) => void> = [];
   const conn = {
     on: () => conn,
+    removeAllListeners: () => conn,
     read: (): Buffer | null => null,
     write: (_data: Buffer, cb: (err?: Error | null) => void) => pending.push(cb),
     end: () => undefined,

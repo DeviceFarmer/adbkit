@@ -106,6 +106,9 @@ export default class Socket extends EventEmitter {
   private syncToken = new RollingCounter(UINT32_MAX);
   private remoteId = new RollingCounter(UINT32_MAX);
   private services = new ServiceMap();
+  // Streams with data for a client that reads slower than we write, in the order they get their turn
+  private blocked = new Set<() => void>();
+  private turn?: () => void;
   private reverses = new Map<string, Net.Server>();
   private remoteAddress?: string;
   private token?: Buffer;
@@ -127,6 +130,7 @@ export default class Socket extends EventEmitter {
       this.options.auth = () => Promise.resolve(true);
     }
     this.socket.setNoDelay(true);
+    this.socket.on('drain', () => this._unblock());
     this.reader = new PacketReader(this.socket)
       .on('packet', this._handle.bind(this))
       .on('error', (err) => {
@@ -400,6 +404,31 @@ export default class Socket extends EventEmitter {
       return false;
     }
     return this.socket.write(chunk);
+  }
+
+  /**
+   * Whether a stream may send its next packet. If not, `resume` is called once it may. A client can allow more than it
+   * reads, and what it doesn't read would stay in our memory.
+   */
+  public canWrite(resume: () => void): boolean {
+    if (!this.socket.writableNeedDrain && (!this.blocked.size || this.turn === resume)) {
+      this.turn = undefined;
+      return true;
+    }
+    this.blocked.add(resume);
+    return false;
+  }
+
+  private _unblock(): void {
+    for (const resume of this.blocked) {
+      if (this.socket.writableNeedDrain) {
+        return;
+      }
+      this.blocked.delete(resume);
+      this.turn = resume;
+      resume();
+      this.turn = undefined;
+    }
   }
 
   private _createToken(): Promise<Buffer> {

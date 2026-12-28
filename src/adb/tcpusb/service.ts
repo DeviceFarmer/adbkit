@@ -40,6 +40,7 @@ export default class Service extends EventEmitter {
   private transport?: Connection;
   private window: SendWindow;
   private receive: ReceiveWindow;
+  private resume = () => this._tryPush();
 
   constructor(
     private client: Client,
@@ -56,6 +57,8 @@ export default class Service extends EventEmitter {
   public end(): Service {
     if (this.transport) {
       this.transport.end();
+      // What the client no longer reads would keep the socket open. destroy() could cut off what it wrote last.
+      this.transport.socket.removeAllListeners('readable').on('data', () => undefined);
     }
     if (this.ended) {
       return this;
@@ -201,7 +204,7 @@ export default class Service extends EventEmitter {
 
   private _tryPush(): boolean | undefined {
     let pushed = false;
-    while (!this.ended && this.window.canSend) {
+    while (!this.ended && this.window.canSend && this.socket.canWrite(this.resume)) {
       const chunk = this._readChunk(this.transport.socket);
       if (!chunk) {
         break;
