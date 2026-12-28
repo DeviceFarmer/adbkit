@@ -61,7 +61,6 @@ function opened(delayedAck: boolean, credit: number) {
     delayedAck,
     maxPayload: 4096,
     write: (chunk: Buffer) => written.push(chunk),
-    rewriteReverseService: (name: string) => Promise.resolve(name),
   };
   const pending: Array<(err?: Error | null) => void> = [];
   const transport = {

@@ -12,6 +12,7 @@ import * as Net from 'net';
 import ServiceMap from './servicemap';
 import Service from './service';
 import ReverseStream from './reversestream';
+import Reverses from './reverses';
 import SocketOptions from '../../SocketOptions';
 import ExtendedPublicKey from '../../ExtendedPublicKey';
 import { GetAdbFeaturesCommand } from '../command/host-serial';
@@ -24,7 +25,6 @@ const AUTH_TOKEN = 1;
 const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
 const TOKEN_LENGTH = 20;
-const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 // The device's adb features we list to the client as they are. Each one only changes what goes inside a stream
 // (a service name or a protocol such as shell v2 or sync v2), which we relay unchanged. delayed_ack is left out
 // because it changes our own packets: we negotiate it with the client. Host features (openscreen_mdns,
@@ -106,7 +106,7 @@ export default class Socket extends EventEmitter {
   private syncToken = new RollingCounter(UINT32_MAX);
   private remoteId = new RollingCounter(UINT32_MAX);
   private services = new ServiceMap();
-  private reverses = new Map<string, Net.Server>();
+  public readonly reverses: Reverses;
   private remoteAddress?: string;
   private token?: Buffer;
   private signature?: Buffer;
@@ -126,6 +126,7 @@ export default class Socket extends EventEmitter {
     if (!this.options.auth) {
       this.options.auth = () => Promise.resolve(true);
     }
+    this.reverses = new Reverses(client, serial, (local, conn) => this._openReverse(local, conn));
     this.socket.setNoDelay(true);
     this.reader = new PacketReader(this.socket)
       .on('packet', this._handle.bind(this))
@@ -145,10 +146,7 @@ export default class Socket extends EventEmitter {
     }
     // End services first so that they can send a final payload before FIN.
     this.services.end();
-    for (const server of this.reverses.values()) {
-      server.close();
-    }
-    this.reverses.clear();
+    void this.reverses.end();
     this.socket.end();
     this.ended = true;
     this.emit('end');
@@ -333,63 +331,11 @@ export default class Socket extends EventEmitter {
     }
   }
 
-  /**
-   * The device's adbd connects `adb reverse` streams to its adb server, not to our client. For
-   * `reverse:forward:[norebind:]<remote>;<local>`, listen locally and return the service with <local> replaced
-   * by that listener, whose connections are relayed to the client. Other services are returned unchanged.
-   */
-  public rewriteReverseService(name: string): Promise<string> {
-    // The adb server connects to the listener, so it only works when that server shares our host.
-    if (LOOPBACK_HOSTS.indexOf(this.client.host) === -1) {
-      return Promise.resolve(name);
-    }
-    const forward = /^reverse:forward:(norebind:)?([^;]+);(.+)$/.exec(name);
-    if (forward) {
-      const [, norebind = '', remote, local] = forward;
-      return this._listenReverse(remote, local).then((port) => `reverse:forward:${norebind}${remote};tcp:${port}`);
-    }
-    const kill = /^reverse:killforward:(.+)$/.exec(name);
-    if (kill) {
-      this._closeReverse(kill[1]);
-    } else if (name === 'reverse:killforward-all') {
-      for (const remote of [...this.reverses.keys()]) {
-        this._closeReverse(remote);
-      }
-    }
-    return Promise.resolve(name);
-  }
-
   public removeService(localId: number): void {
     this.services.remove(localId);
   }
 
-  private _listenReverse(remote: string, local: string): Promise<number> {
-    this._closeReverse(remote);
-    return new Promise<number>((resolve, reject) => {
-      const server = Net.createServer((conn) => this._openReverse(local, conn));
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        const port = (server.address() as Net.AddressInfo).port;
-        this.reverses.set(remote, server);
-        debug(`Reverse ${remote} => client ${local} via 127.0.0.1:${port}`);
-        resolve(port);
-      });
-    });
-  }
-
-  private _closeReverse(remote: string): void {
-    const server = this.reverses.get(remote);
-    if (server) {
-      server.close();
-      this.reverses.delete(remote);
-    }
-  }
-
   private _openReverse(local: string, conn: Net.Socket): void {
-    if (this.ended) {
-      conn.destroy();
-      return;
-    }
     const stream = new ReverseStream(this, this.remoteId.next(), conn);
     this.services.insert(stream.localId, stream);
     stream.open(local);

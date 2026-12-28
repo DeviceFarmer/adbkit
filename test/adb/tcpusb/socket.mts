@@ -52,47 +52,28 @@ function setup(host = '127.0.0.1', options: SocketOptions = {}) {
   return { socket, next, receive };
 }
 
+// Sets up a forward from the device's tcp:9123 to the client's tcp:8000 and returns the local port the device got.
+async function forward(socket: InstanceType<typeof Socket>): Promise<number> {
+  let port = 0;
+  const transport = {
+    socket: { remoteAddress: '127.0.0.1' },
+    end: () => undefined,
+    write: (data: Buffer) => (port = +data.toString().split('tcp:').pop()),
+    parser: {
+      readAscii: () => Promise.resolve(Protocol.OKAY),
+      readAll: () => Promise.resolve(Buffer.from(Protocol.OKAY)),
+    },
+  };
+  const device = { transport: () => Promise.resolve(transport) };
+  (socket as unknown as { client: InstanceType<typeof Client> }).client.getDevice = () => device as never;
+  await socket.reverses.handle('reverse:forward:tcp:9123;tcp:8000');
+  return port;
+}
+
 describe('TcpUsb Socket reverse', function () {
-  it('should point reverse:forward at a local listener', async function () {
-    const { socket } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:norebind:tcp:9123;tcp:8000');
-    const match = /^reverse:forward:norebind:tcp:9123;tcp:(\d+)$/.exec(name);
-    expect(match).to.not.be.null;
-    const conn = Net.connect(+match[1], '127.0.0.1');
-    await new Promise((resolve) => conn.on('connect', resolve));
-    conn.destroy();
-    socket.end();
-  });
-
-  it('should leave other services unchanged', async function () {
-    const { socket } = setup();
-    expect(await socket.rewriteReverseService('shell:ls')).to.equal('shell:ls');
-    expect(await socket.rewriteReverseService('reverse:list-forward')).to.equal('reverse:list-forward');
-    socket.end();
-  });
-
-  it('should leave reverse:forward unchanged for a remote adb server', async function () {
-    const { socket } = setup('10.0.0.1');
-    const name = 'reverse:forward:tcp:9123;tcp:8000';
-    expect(await socket.rewriteReverseService(name)).to.equal(name);
-    socket.end();
-  });
-
-  it('should close the listener on reverse:killforward', async function () {
-    const { socket } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const port = +name.split('tcp:').pop();
-    await socket.rewriteReverseService('reverse:killforward:tcp:9123');
-    const conn = Net.connect(port, '127.0.0.1');
-    const err = await new Promise<NodeJS.ErrnoException>((resolve) => conn.on('error', resolve));
-    expect(err.code).to.equal('ECONNREFUSED');
-    socket.end();
-  });
-
   it('should relay a device connection to the client, flushing it after a half-close', async function () {
     const { socket, next, receive } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const conn = Net.connect(+name.split('tcp:').pop(), '127.0.0.1');
+    const conn = Net.connect(await forward(socket), '127.0.0.1');
     const received: Buffer[] = [];
     conn.on('data', (chunk) => received.push(chunk));
     conn.write('ping');
@@ -123,8 +104,7 @@ describe('TcpUsb Socket delayed_ack', function () {
   async function relay(delayed: boolean) {
     const { socket, next, receive } = setup();
     (socket as unknown as { delayedAck: boolean }).delayedAck = delayed;
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const conn = Net.connect(+name.split('tcp:').pop(), '127.0.0.1');
+    const conn = Net.connect(await forward(socket), '127.0.0.1');
     const open = await next(Packet.A_OPEN);
     return { socket, next, receive, conn, open };
   }

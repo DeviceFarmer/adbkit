@@ -9,6 +9,7 @@ import ReadableStream = NodeJS.ReadableStream;
 import Connection from '../connection';
 import SendWindow, { INITIAL_WINDOW } from './sendwindow';
 import ReceiveWindow from './receivewindow';
+import Reverses from './reverses';
 const debug = d('adb:tcpusb:service');
 
 class PrematurePacketError extends Error {
@@ -104,6 +105,30 @@ export default class Service extends EventEmitter {
     // With delayed acks, arg1 is how much the client lets us send before its first A_OKAY; 0 means it has them off.
     this.window = new SendWindow(this.socket.delayedAck && packet.arg1 > 0, packet.arg1);
     this.receive = new ReceiveWindow(this.window.delayed, this.socket.maxPayload);
+    const name = packet.data.slice(0, -1).toString(); // Discard null byte at end
+    return (Reverses.handles(name) ? this._reverse(name) : this._relay(name)).finally(() => {
+      return this.end();
+    });
+  }
+
+  private _accept(): void {
+    debug('O:A_OKAY');
+    this.socket.write(Packet.assemble(Packet.A_OKAY, this.localId, this.remoteId, this.window.ack(INITIAL_WINDOW)));
+    this.opened = true;
+  }
+
+  private _reverse(name: string): Promise<boolean> {
+    return this.socket.reverses.handle(name).then((answer) => {
+      if (!this.ended) {
+        this._accept();
+        debug('O:A_WRTE');
+        this.socket.write(Packet.assemble(Packet.A_WRTE, this.localId, this.remoteId, answer));
+      }
+      return true;
+    });
+  }
+
+  private _relay(name: string): Promise<boolean> {
     return this.client
       .getDevice(this.serial)
       .transport()
@@ -112,24 +137,18 @@ export default class Service extends EventEmitter {
         if (this.ended) {
           throw new LateTransportError();
         }
-        return this.socket.rewriteReverseService(packet.data.slice(0, -1).toString()); // Discard null byte at end
-      })
-      .then((name) => {
         this.transport.write(Protocol.encodeData(name));
-        return this.transport.parser.readAscii(4).then((reply) => {
-          switch (reply) {
-            case Protocol.OKAY:
-              debug('O:A_OKAY');
-              this.socket.write(
-                Packet.assemble(Packet.A_OKAY, this.localId, this.remoteId, this.window.ack(INITIAL_WINDOW)),
-              );
-              return (this.opened = true);
-            case Protocol.FAIL:
-              return this.transport.parser.readError();
-            default:
-              return this.transport.parser.unexpected(reply, 'OKAY or FAIL');
-          }
-        });
+        return this.transport.parser.readAscii(4);
+      })
+      .then((reply) => {
+        switch (reply) {
+          case Protocol.OKAY:
+            return this._accept();
+          case Protocol.FAIL:
+            return this.transport.parser.readError();
+          default:
+            return this.transport.parser.unexpected(reply, 'OKAY or FAIL');
+        }
       })
       .then(() => {
         return new Promise<boolean>((resolve, reject) => {
@@ -139,9 +158,6 @@ export default class Service extends EventEmitter {
             .on('error', reject);
           return this._tryPush();
         });
-      })
-      .finally(() => {
-        return this.end();
       });
   }
 
