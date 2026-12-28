@@ -17,6 +17,7 @@ export default class ReverseStream {
   private opened = false;
   private drained = false;
   private ended = false;
+  private resume = () => this._tryPush();
 
   constructor(
     private socket: Socket,
@@ -79,6 +80,8 @@ export default class ReverseStream {
     }
     this.ended = true;
     this.conn.end(); // Not destroy(): the client's last A_WRTE may still be buffered.
+    // What the client no longer reads would keep the socket open.
+    this.conn.removeAllListeners('readable').on('data', () => undefined);
     debug('O:A_CLSE');
     this.socket.write(Packet.assemble(Packet.A_CLSE, this.localId, this.remoteId, null));
     this.socket.removeService(this.localId);
@@ -108,7 +111,7 @@ export default class ReverseStream {
   }
 
   private _tryPush(): void {
-    while (this.opened && !this.ended && this.window.canSend) {
+    while (this.opened && !this.ended && this.window.canSend && this.socket.canWrite(this.resume)) {
       const chunk = this.conn.read(this.socket.maxPayload) || this.conn.read();
       if (!chunk) {
         if (this.drained) {

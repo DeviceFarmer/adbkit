@@ -7,11 +7,12 @@ const Service = ServiceModule.default;
 
 function setup(delayedAck: boolean) {
   const written: Buffer[] = [];
-  const socket = { delayedAck, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk) };
+  const socket = { delayedAck, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk), canWrite: () => true };
   const pending: Array<(err?: Error | null) => void> = [];
   const transport = {
     write: (_data: Buffer, cb: (err?: Error | null) => void) => pending.push(cb),
     end: () => undefined,
+    socket: { on: () => transport.socket, removeAllListeners: () => transport.socket },
   };
   const service = new Service(null, 'serial', 1, 7, socket as never);
   (service as unknown as { transport: typeof transport }).transport = transport;
@@ -61,13 +62,14 @@ function opened(delayedAck: boolean, credit: number) {
     delayedAck,
     maxPayload: 4096,
     write: (chunk: Buffer) => written.push(chunk),
+    canWrite: () => true,
   };
   const pending: Array<(err?: Error | null) => void> = [];
   const transport = {
     write: (_data: Buffer, cb?: (err?: Error | null) => void) => cb && pending.push(cb),
     end: () => undefined,
     parser: { readAscii: () => Promise.resolve('OKAY') },
-    socket: { on: () => transport.socket, read: (): Buffer | null => null },
+    socket: { on: () => transport.socket, removeAllListeners: () => transport.socket, read: (): Buffer | null => null },
   };
   const client = { getDevice: () => ({ transport: () => Promise.resolve(transport) }) };
   const service = new Service(client as never, 'serial', 1, 7, socket as never);
