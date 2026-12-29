@@ -132,6 +132,10 @@ export default class Service extends EventEmitter {
   }
 
   private _relay(name: string): Promise<boolean> {
+    // The adb server would run these itself, for any of its devices. A device has no such services.
+    if (/^host[:-]/.test(name)) {
+      return Promise.reject(new Error('Host services are not available through the bridge'));
+    }
     return this.client
       .getDevice(this.serial)
       .transport()

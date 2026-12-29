@@ -162,3 +162,33 @@ describe('TcpUsb Service write past what the client may send', function () {
     expect(commands()).to.deep.equal([Packet.A_OKAY]);
   });
 });
+
+describe('TcpUsb Service host services', function () {
+  for (const name of [
+    'host:devices',
+    'host:transport:other',
+    'host-serial:other:features',
+    'host-transport-id:1:kill',
+  ]) {
+    it(`should close the stream for ${name} without asking the adb server`, async function () {
+      let asked = false;
+      const client = {
+        getDevice: () => {
+          asked = true;
+          return { transport: () => new Promise(() => undefined) };
+        },
+      };
+      const written: Buffer[] = [];
+      const socket = { delayedAck: false, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk) };
+      const service = new Service(client as never, 'serial', 1, 7, socket as never);
+      const data = Buffer.from(`${name}\x00`);
+      const result = service
+        .handle(new Packet(Packet.A_OPEN, 7, 0, data.length, 0, 0, data))
+        .catch((err: Error) => err);
+      const error = await Promise.race([result, new Promise((resolve) => setTimeout(resolve, 100))]);
+      expect(error).to.be.an('error').with.property('message', 'Host services are not available through the bridge');
+      expect(asked).to.equal(false);
+      expect(written.map((chunk) => chunk.readUInt32LE(0))).to.deep.equal([Packet.A_CLSE]);
+    });
+  }
+});
