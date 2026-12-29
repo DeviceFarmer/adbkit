@@ -7,11 +7,12 @@ const Service = ServiceModule.default;
 
 function setup(delayedAck: boolean) {
   const written: Buffer[] = [];
-  const socket = { delayedAck, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk) };
+  const socket = { delayedAck, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk), canWrite: () => true };
   const pending: Array<(err?: Error | null) => void> = [];
   const transport = {
     write: (_data: Buffer, cb: (err?: Error | null) => void) => pending.push(cb),
     end: () => undefined,
+    socket: { on: () => transport.socket, removeAllListeners: () => transport.socket },
   };
   const service = new Service(null, 'serial', 1, 7, socket as never);
   (service as unknown as { transport: typeof transport }).transport = transport;
@@ -61,14 +62,14 @@ function opened(delayedAck: boolean, credit: number) {
     delayedAck,
     maxPayload: 4096,
     write: (chunk: Buffer) => written.push(chunk),
-    rewriteReverseService: (name: string) => Promise.resolve(name),
+    canWrite: () => true,
   };
   const pending: Array<(err?: Error | null) => void> = [];
   const transport = {
     write: (_data: Buffer, cb?: (err?: Error | null) => void) => cb && pending.push(cb),
     end: () => undefined,
     parser: { readAscii: () => Promise.resolve('OKAY') },
-    socket: { on: () => transport.socket, read: (): Buffer | null => null },
+    socket: { on: () => transport.socket, removeAllListeners: () => transport.socket, read: (): Buffer | null => null },
   };
   const client = { getDevice: () => ({ transport: () => Promise.resolve(transport) }) };
   const service = new Service(client as never, 'serial', 1, 7, socket as never);
@@ -160,4 +161,34 @@ describe('TcpUsb Service write past what the client may send', function () {
     expect(pending).to.have.length(2);
     expect(commands()).to.deep.equal([Packet.A_OKAY]);
   });
+});
+
+describe('TcpUsb Service host services', function () {
+  for (const name of [
+    'host:devices',
+    'host:transport:other',
+    'host-serial:other:features',
+    'host-transport-id:1:kill',
+  ]) {
+    it(`should close the stream for ${name} without asking the adb server`, async function () {
+      let asked = false;
+      const client = {
+        getDevice: () => {
+          asked = true;
+          return { transport: () => new Promise(() => undefined) };
+        },
+      };
+      const written: Buffer[] = [];
+      const socket = { delayedAck: false, maxPayload: 4096, write: (chunk: Buffer) => written.push(chunk) };
+      const service = new Service(client as never, 'serial', 1, 7, socket as never);
+      const data = Buffer.from(`${name}\x00`);
+      const result = service
+        .handle(new Packet(Packet.A_OPEN, 7, 0, data.length, 0, 0, data))
+        .catch((err: Error) => err);
+      const error = await Promise.race([result, new Promise((resolve) => setTimeout(resolve, 100))]);
+      expect(error).to.be.an('error').with.property('message', 'Host services are not available through the bridge');
+      expect(asked).to.equal(false);
+      expect(written.map((chunk) => chunk.readUInt32LE(0))).to.deep.equal([Packet.A_CLSE]);
+    });
+  }
 });

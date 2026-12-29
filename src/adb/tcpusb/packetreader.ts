@@ -22,10 +22,25 @@ class MagicError extends Error {
   }
 }
 
+class LengthError extends Error {
+  constructor(public packet: Packet) {
+    super();
+    Object.setPrototypeOf(this, LengthError.prototype);
+    this.name = 'LengthError';
+    this.message = 'Packet too long';
+    Error.captureStackTrace(this, PacketReader.LengthError);
+  }
+}
+
 export default class PacketReader extends EventEmitter {
   public static ChecksumError = ChecksumError;
   public static MagicError = MagicError;
+  public static LengthError = LengthError;
 
+  /** The longest payload to accept. Checked with the header, before any of the payload is kept. */
+  public maxLength = Infinity;
+
+  private failed = false;
   private inBody = false;
   private buffer?: Buffer;
   private packet?: Packet;
@@ -42,7 +57,21 @@ export default class PacketReader extends EventEmitter {
     setImmediate(this._tryRead.bind(this));
   }
 
+  /** Nothing after an invalid packet can be understood, and a client may go on sending. */
+  private _fail(err: Error): void {
+    this.failed = true;
+    this.buffer = undefined;
+    this.emit('error', err);
+    this._tryRead();
+  }
+
   private _tryRead(): void {
+    if (this.failed) {
+      while (this.stream.read()) {
+        // Not kept
+      }
+      return;
+    }
     while (this._appendChunk()) {
       while (this.buffer) {
         if (this.inBody) {
@@ -51,8 +80,7 @@ export default class PacketReader extends EventEmitter {
           }
           this.packet.data = this._consume(this.packet.length);
           if (!this.packet.verifyChecksum()) {
-            this.emit('error', new PacketReader.ChecksumError(this.packet));
-            return;
+            return this._fail(new PacketReader.ChecksumError(this.packet));
           }
           this.emit('packet', this.packet);
           this.inBody = false;
@@ -71,8 +99,10 @@ export default class PacketReader extends EventEmitter {
             Buffer.alloc(0),
           );
           if (!this.packet.verifyMagic()) {
-            this.emit('error', new PacketReader.MagicError(this.packet));
-            return;
+            return this._fail(new PacketReader.MagicError(this.packet));
+          }
+          if (this.packet.length > this.maxLength) {
+            return this._fail(new PacketReader.LengthError(this.packet));
           }
           if (this.packet.length === 0) {
             this.emit('packet', this.packet);

@@ -49,50 +49,31 @@ function setup(host = '127.0.0.1', options: SocketOptions = {}) {
     });
   const receive = (command: number, arg0: number, arg1: number, data?: Buffer) =>
     duplex.causeRead(Packet.assemble(command, arg0, arg1, data));
-  return { socket, next, receive };
+  return { socket, next, receive, duplex };
+}
+
+// Sets up a forward from the device's tcp:9123 to the client's tcp:8000 and returns the local port the device got.
+async function forward(socket: InstanceType<typeof Socket>): Promise<number> {
+  let port = 0;
+  const transport = {
+    socket: { remoteAddress: '127.0.0.1' },
+    end: () => undefined,
+    write: (data: Buffer) => (port = +data.toString().split('tcp:').pop()),
+    parser: {
+      readAscii: () => Promise.resolve(Protocol.OKAY),
+      readAll: () => Promise.resolve(Buffer.from(Protocol.OKAY)),
+    },
+  };
+  const device = { transport: () => Promise.resolve(transport) };
+  (socket as unknown as { client: InstanceType<typeof Client> }).client.getDevice = () => device as never;
+  await socket.reverses.handle('reverse:forward:tcp:9123;tcp:8000');
+  return port;
 }
 
 describe('TcpUsb Socket reverse', function () {
-  it('should point reverse:forward at a local listener', async function () {
-    const { socket } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:norebind:tcp:9123;tcp:8000');
-    const match = /^reverse:forward:norebind:tcp:9123;tcp:(\d+)$/.exec(name);
-    expect(match).to.not.be.null;
-    const conn = Net.connect(+match[1], '127.0.0.1');
-    await new Promise((resolve) => conn.on('connect', resolve));
-    conn.destroy();
-    socket.end();
-  });
-
-  it('should leave other services unchanged', async function () {
-    const { socket } = setup();
-    expect(await socket.rewriteReverseService('shell:ls')).to.equal('shell:ls');
-    expect(await socket.rewriteReverseService('reverse:list-forward')).to.equal('reverse:list-forward');
-    socket.end();
-  });
-
-  it('should leave reverse:forward unchanged for a remote adb server', async function () {
-    const { socket } = setup('10.0.0.1');
-    const name = 'reverse:forward:tcp:9123;tcp:8000';
-    expect(await socket.rewriteReverseService(name)).to.equal(name);
-    socket.end();
-  });
-
-  it('should close the listener on reverse:killforward', async function () {
-    const { socket } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const port = +name.split('tcp:').pop();
-    await socket.rewriteReverseService('reverse:killforward:tcp:9123');
-    const conn = Net.connect(port, '127.0.0.1');
-    const err = await new Promise<NodeJS.ErrnoException>((resolve) => conn.on('error', resolve));
-    expect(err.code).to.equal('ECONNREFUSED');
-    socket.end();
-  });
-
   it('should relay a device connection to the client, flushing it after a half-close', async function () {
     const { socket, next, receive } = setup();
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const conn = Net.connect(+name.split('tcp:').pop(), '127.0.0.1');
+    const conn = Net.connect(await forward(socket), '127.0.0.1');
     const received: Buffer[] = [];
     conn.on('data', (chunk) => received.push(chunk));
     conn.write('ping');
@@ -123,8 +104,7 @@ describe('TcpUsb Socket delayed_ack', function () {
   async function relay(delayed: boolean) {
     const { socket, next, receive } = setup();
     (socket as unknown as { delayedAck: boolean }).delayedAck = delayed;
-    const name = await socket.rewriteReverseService('reverse:forward:tcp:9123;tcp:8000');
-    const conn = Net.connect(+name.split('tcp:').pop(), '127.0.0.1');
+    const conn = Net.connect(await forward(socket), '127.0.0.1');
     const open = await next(Packet.A_OPEN);
     return { socket, next, receive, conn, open };
   }
@@ -376,6 +356,56 @@ describe('TcpUsb Socket known public keys', function () {
     const result = await authenticate([], sign(client.privateKey), adbPublicKey(other.publicKey));
     expect(result).to.deep.equal({ outcome: 'ended', errors: [] });
   });
+  it('should check only the first signature against the known keys', async function () {
+    const client = pair();
+    let checks = 0;
+    const known = Object.defineProperty({ ...pair().publicKey }, 'n', {
+      get: () => {
+        checks++;
+        return client.publicKey.n;
+      },
+    });
+    const { socket, next, receive } = setup('127.0.0.1', { knownPublicKeys: [known] } as unknown as SocketOptions);
+    (socket as unknown as { token: Buffer }).token = token;
+    for (let i = 0; i < 5; i++) {
+      receive(Packet.A_AUTH, 2, 0, Buffer.from('no signature'));
+      await next(Packet.A_AUTH);
+    }
+    expect(checks).to.equal(1);
+    socket.end();
+  });
+
+  it('should answer 100 packets of a client that is not authorized, then close', async function () {
+    const { socket, next, receive } = setup();
+    (socket as unknown as { authorized: boolean }).authorized = false;
+    const ended = new Promise((resolve) => socket.once('end', () => resolve('ended')));
+    for (let i = 0; i < 100; i++) {
+      receive(Packet.A_SYNC, 1, 0);
+      await next(Packet.A_SYNC);
+    }
+    receive(Packet.A_SYNC, 1, 0);
+    expect(await Promise.race([ended, next(Packet.A_SYNC)])).to.equal('ended');
+  });
+
+  it('should call the auth handler once per connection', async function () {
+    const client = pair();
+    let calls = 0;
+    const auth = () => {
+      calls++;
+      return new Promise<void>(() => undefined);
+    };
+    const { socket, next, receive } = setup('127.0.0.1', { auth });
+    (socket as unknown as { token: Buffer }).token = token;
+    receive(Packet.A_AUTH, 2, 0, sign(client.privateKey));
+    await next(Packet.A_AUTH);
+    for (let i = 0; i < 5; i++) {
+      receive(Packet.A_AUTH, 3, 0, adbPublicKey(client.publicKey));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).to.equal(1);
+    socket.end();
+  });
+
   it('should not accept a signature that was changed', async function () {
     const client = pair();
     const signature = sign(client.privateKey);
@@ -428,6 +458,69 @@ describe('TcpUsb Socket errors', function () {
       expect((warnings[0] as Error).message).to.match(/Unknown command/);
     } finally {
       process.emitWarning = emitWarning;
+    }
+  });
+});
+
+describe('TcpUsb Socket packet length', function () {
+  const header = (command: number, length: number) => {
+    const packet = Packet.assemble(command, 1, 0, Buffer.from('x')).subarray(0, 24);
+    packet.writeUInt32LE(length, 12);
+    return packet;
+  };
+  const outcome = async (socket: InstanceType<typeof Socket>) =>
+    Promise.race([
+      new Promise((resolve) => socket.once('end', () => resolve('ended'))),
+      new Promise((resolve) => setTimeout(() => resolve('open'), 50)),
+    ]);
+
+  for (const [command, name] of [
+    [Packet.A_CNXN, 'banner'],
+    [Packet.A_AUTH, 'key'],
+    [Packet.A_OPEN, 'service name'],
+  ] as Array<[number, string]>) {
+    it(`should refuse a ${name} over 8 KiB from a client that is not authorized, before it arrives`, async function () {
+      const { socket, duplex } = setup();
+      const result = outcome(socket);
+      duplex.causeRead(header(command, 8 * 1024 + 1));
+      expect(await result).to.equal('ended');
+    });
+  }
+
+  it('should not keep what arrives after an invalid packet', async function () {
+    const { socket, duplex } = setup();
+    const reader = (socket as unknown as { reader: { buffer?: Buffer } }).reader;
+    const result = outcome(socket);
+    duplex.causeRead(Buffer.concat([header(Packet.A_AUTH, 8 * 1024 + 1), Buffer.alloc(4096)]));
+    expect(await result).to.equal('ended');
+    expect(reader.buffer).to.equal(undefined);
+  });
+
+  it('should wait for the rest of a packet of 8 KiB', async function () {
+    const { socket, duplex } = setup();
+    const result = outcome(socket);
+    duplex.causeRead(header(Packet.A_AUTH, 8 * 1024));
+    expect(await result).to.equal('open');
+    socket.end();
+  });
+
+  it('should take up to 1 MiB from an authorized client', async function () {
+    for (const [length, expected] of [
+      [1024 * 1024, 'open'],
+      [1024 * 1024 + 1, 'ended'],
+    ] as Array<[number, string]>) {
+      const { socket, next, duplex } = setup();
+      const internals = socket as unknown as {
+        _deviceId: () => Promise<Buffer>;
+        _acceptConnection: () => Promise<boolean>;
+      };
+      internals._deviceId = () => Promise.resolve(Buffer.from('device::\x00'));
+      await internals._acceptConnection();
+      await next(Packet.A_CNXN);
+      const result = outcome(socket);
+      duplex.causeRead(header(Packet.A_WRTE, length));
+      expect(await result).to.equal(expected);
+      socket.end();
     }
   });
 });

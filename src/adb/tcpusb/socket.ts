@@ -12,6 +12,7 @@ import * as Net from 'net';
 import ServiceMap from './servicemap';
 import Service from './service';
 import ReverseStream from './reversestream';
+import Reverses from './reverses';
 import SocketOptions from '../../SocketOptions';
 import ExtendedPublicKey from '../../ExtendedPublicKey';
 import { GetAdbFeaturesCommand } from '../command/host-serial';
@@ -20,11 +21,14 @@ const debug = d('adb:tcpusb:socket');
 const UINT32_MAX = 0xffffffff;
 // adb's own MAX_PAYLOAD. A stream has one packet in flight, so this bounds throughput per round trip.
 const MAX_PAYLOAD = 1024 * 1024;
+// For the banner, the signature and the public key of a client that isn't authorized yet. A key has about 700 bytes.
+const MAX_AUTH_PAYLOAD = 8 * 1024;
+// adb sends its banner, a signature for each of its keys and a public key. We answer each, also if nobody reads it.
+const MAX_AUTH_PACKETS = 100;
 const AUTH_TOKEN = 1;
 const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
 const TOKEN_LENGTH = 20;
-const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 // The device's adb features we list to the client as they are. Each one only changes what goes inside a stream
 // (a service name or a protocol such as shell v2 or sync v2), which we relay unchanged. delayed_ack is left out
 // because it changes our own packets: we negotiate it with the client. Host features (openscreen_mdns,
@@ -106,10 +110,15 @@ export default class Socket extends EventEmitter {
   private syncToken = new RollingCounter(UINT32_MAX);
   private remoteId = new RollingCounter(UINT32_MAX);
   private services = new ServiceMap();
-  private reverses = new Map<string, Net.Server>();
+  public readonly reverses: Reverses;
+  // Streams with data for a client that reads slower than we write, in the order they get their turn
+  private blocked = new Set<() => void>();
+  private turn?: () => void;
   private remoteAddress?: string;
   private token?: Buffer;
   private signature?: Buffer;
+  private keyReceived = false;
+  private authPackets = 0;
   public version = 1;
   public maxPayload = 4096;
   /** adb's `delayed_ack`: on when the client's banner lists it; we list it back. */
@@ -126,7 +135,9 @@ export default class Socket extends EventEmitter {
     if (!this.options.auth) {
       this.options.auth = () => Promise.resolve(true);
     }
+    this.reverses = new Reverses(client, serial, (local, conn) => this._openReverse(local, conn));
     this.socket.setNoDelay(true);
+    this.socket.on('drain', () => this._unblock());
     this.reader = new PacketReader(this.socket)
       .on('packet', this._handle.bind(this))
       .on('error', (err) => {
@@ -134,6 +145,7 @@ export default class Socket extends EventEmitter {
         return this.end();
       })
       .on('end', this.end.bind(this));
+    this.reader.maxLength = MAX_AUTH_PAYLOAD;
     this.remoteAddress = this.socket.remoteAddress;
     this.token = undefined;
     this.signature = undefined;
@@ -145,10 +157,7 @@ export default class Socket extends EventEmitter {
     }
     // End services first so that they can send a final payload before FIN.
     this.services.end();
-    for (const server of this.reverses.values()) {
-      server.close();
-    }
-    this.reverses.clear();
+    void this.reverses.end();
     this.socket.end();
     this.ended = true;
     this.emit('end');
@@ -185,6 +194,9 @@ export default class Socket extends EventEmitter {
   }
 
   private _dispatch(packet: Packet): Promise<boolean> {
+    if (!this.authorized && ++this.authPackets > MAX_AUTH_PACKETS) {
+      throw new Socket.AuthError('Too many packets before authorization');
+    }
     switch (packet.command) {
       case Packet.A_SYNC:
         return Promise.resolve(this._handleSyncPacket());
@@ -229,18 +241,17 @@ export default class Socket extends EventEmitter {
     debug('I:A_AUTH', packet);
     switch (packet.arg0) {
       case AUTH_SIGNATURE: {
-        // Store first signature, ignore the rest
         if (packet.data) debug(`Received signature '${packet.data.toString('base64')}'`);
+        // Only the first signature counts. Checking takes time, so a client can't have it done over and over.
         if (!this.signature) {
+          if (!packet.data?.length) {
+            throw new Socket.AuthError('Missing signature');
+          }
           this.signature = packet.data;
-        }
-        if (!this.signature?.length) {
-          throw new Socket.AuthError('Missing signature');
-        }
-
-        for (const key of this.options.knownPublicKeys ?? []) {
-          // If signature matches one of the known public keys, we can safely accept the connection
-          if (verifies(key, this.token, this.signature)) return this._acceptConnection();
+          for (const key of this.options.knownPublicKeys ?? []) {
+            // If signature matches one of the known public keys, we can safely accept the connection
+            if (verifies(key, this.token, this.signature)) return this._acceptConnection();
+          }
         }
 
         debug('O:A_AUTH');
@@ -254,6 +265,11 @@ export default class Socket extends EventEmitter {
         if (!packet.data || packet.data.length < 2) {
           throw new Socket.AuthError('Empty RSA public key');
         }
+        // The auth handler may take long, and gets one key per connection
+        if (this.keyReceived) {
+          return Promise.resolve(false);
+        }
+        this.keyReceived = true;
         debug(`Received RSA public key '${packet.data.toString('base64')}'`);
         return Auth.parsePublicKey(this._skipNull(packet.data).toString())
           .then((key) => {
@@ -287,6 +303,7 @@ export default class Socket extends EventEmitter {
   private _acceptConnection(): Promise<boolean> {
     return this._deviceId().then((id) => {
       this.authorized = true;
+      this.reader.maxLength = MAX_PAYLOAD;
       debug('O:A_CNXN');
       return this.write(Packet.assemble(Packet.A_CNXN, Packet.swap32(this.version), this.maxPayload, id));
     });
@@ -333,63 +350,11 @@ export default class Socket extends EventEmitter {
     }
   }
 
-  /**
-   * The device's adbd connects `adb reverse` streams to its adb server, not to our client. For
-   * `reverse:forward:[norebind:]<remote>;<local>`, listen locally and return the service with <local> replaced
-   * by that listener, whose connections are relayed to the client. Other services are returned unchanged.
-   */
-  public rewriteReverseService(name: string): Promise<string> {
-    // The adb server connects to the listener, so it only works when that server shares our host.
-    if (LOOPBACK_HOSTS.indexOf(this.client.host) === -1) {
-      return Promise.resolve(name);
-    }
-    const forward = /^reverse:forward:(norebind:)?([^;]+);(.+)$/.exec(name);
-    if (forward) {
-      const [, norebind = '', remote, local] = forward;
-      return this._listenReverse(remote, local).then((port) => `reverse:forward:${norebind}${remote};tcp:${port}`);
-    }
-    const kill = /^reverse:killforward:(.+)$/.exec(name);
-    if (kill) {
-      this._closeReverse(kill[1]);
-    } else if (name === 'reverse:killforward-all') {
-      for (const remote of [...this.reverses.keys()]) {
-        this._closeReverse(remote);
-      }
-    }
-    return Promise.resolve(name);
-  }
-
   public removeService(localId: number): void {
     this.services.remove(localId);
   }
 
-  private _listenReverse(remote: string, local: string): Promise<number> {
-    this._closeReverse(remote);
-    return new Promise<number>((resolve, reject) => {
-      const server = Net.createServer((conn) => this._openReverse(local, conn));
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        const port = (server.address() as Net.AddressInfo).port;
-        this.reverses.set(remote, server);
-        debug(`Reverse ${remote} => client ${local} via 127.0.0.1:${port}`);
-        resolve(port);
-      });
-    });
-  }
-
-  private _closeReverse(remote: string): void {
-    const server = this.reverses.get(remote);
-    if (server) {
-      server.close();
-      this.reverses.delete(remote);
-    }
-  }
-
   private _openReverse(local: string, conn: Net.Socket): void {
-    if (this.ended) {
-      conn.destroy();
-      return;
-    }
     const stream = new ReverseStream(this, this.remoteId.next(), conn);
     this.services.insert(stream.localId, stream);
     stream.open(local);
@@ -400,6 +365,31 @@ export default class Socket extends EventEmitter {
       return false;
     }
     return this.socket.write(chunk);
+  }
+
+  /**
+   * Whether a stream may send its next packet. If not, `resume` is called once it may. A client can allow more than it
+   * reads, and what it doesn't read would stay in our memory.
+   */
+  public canWrite(resume: () => void): boolean {
+    if (!this.socket.writableNeedDrain && (!this.blocked.size || this.turn === resume)) {
+      this.turn = undefined;
+      return true;
+    }
+    this.blocked.add(resume);
+    return false;
+  }
+
+  private _unblock(): void {
+    for (const resume of this.blocked) {
+      if (this.socket.writableNeedDrain) {
+        return;
+      }
+      this.blocked.delete(resume);
+      this.turn = resume;
+      resume();
+      this.turn = undefined;
+    }
   }
 
   private _createToken(): Promise<Buffer> {
