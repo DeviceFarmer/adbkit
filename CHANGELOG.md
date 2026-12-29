@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.1 (2026-12-29)
+
+* chore(deps): bump node-forge from 1.4.5 to 1.5.0 by @dependabot[bot] in https://github.com/DeviceFarmer/adbkit/pull/622
+* fix(tcpusb): reverse forwards, send window and stricter checks of client packets by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/623
+
+**Full Changelog**: https://github.com/DeviceFarmer/adbkit/compare/v4.3.0...v4.3.1
+
 ## 4.3.0 (2026-12-27)
 
 * fix: report lost connections and malformed replies by @koral-- in https://github.com/DeviceFarmer/adbkit/pull/616
