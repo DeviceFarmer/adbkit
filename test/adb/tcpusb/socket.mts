@@ -49,7 +49,7 @@ function setup(host = '127.0.0.1', options: SocketOptions = {}) {
     });
   const receive = (command: number, arg0: number, arg1: number, data?: Buffer) =>
     duplex.causeRead(Packet.assemble(command, arg0, arg1, data));
-  return { socket, next, receive };
+  return { socket, next, receive, duplex };
 }
 
 // Sets up a forward from the device's tcp:9123 to the client's tcp:8000 and returns the local port the device got.
@@ -408,6 +408,69 @@ describe('TcpUsb Socket errors', function () {
       expect((warnings[0] as Error).message).to.match(/Unknown command/);
     } finally {
       process.emitWarning = emitWarning;
+    }
+  });
+});
+
+describe('TcpUsb Socket packet length', function () {
+  const header = (command: number, length: number) => {
+    const packet = Packet.assemble(command, 1, 0, Buffer.from('x')).subarray(0, 24);
+    packet.writeUInt32LE(length, 12);
+    return packet;
+  };
+  const outcome = async (socket: InstanceType<typeof Socket>) =>
+    Promise.race([
+      new Promise((resolve) => socket.once('end', () => resolve('ended'))),
+      new Promise((resolve) => setTimeout(() => resolve('open'), 50)),
+    ]);
+
+  for (const [command, name] of [
+    [Packet.A_CNXN, 'banner'],
+    [Packet.A_AUTH, 'key'],
+    [Packet.A_OPEN, 'service name'],
+  ] as Array<[number, string]>) {
+    it(`should refuse a ${name} over 8 KiB from a client that is not authorized, before it arrives`, async function () {
+      const { socket, duplex } = setup();
+      const result = outcome(socket);
+      duplex.causeRead(header(command, 8 * 1024 + 1));
+      expect(await result).to.equal('ended');
+    });
+  }
+
+  it('should not keep what arrives after an invalid packet', async function () {
+    const { socket, duplex } = setup();
+    const reader = (socket as unknown as { reader: { buffer?: Buffer } }).reader;
+    const result = outcome(socket);
+    duplex.causeRead(Buffer.concat([header(Packet.A_AUTH, 8 * 1024 + 1), Buffer.alloc(4096)]));
+    expect(await result).to.equal('ended');
+    expect(reader.buffer).to.equal(undefined);
+  });
+
+  it('should wait for the rest of a packet of 8 KiB', async function () {
+    const { socket, duplex } = setup();
+    const result = outcome(socket);
+    duplex.causeRead(header(Packet.A_AUTH, 8 * 1024));
+    expect(await result).to.equal('open');
+    socket.end();
+  });
+
+  it('should take up to 1 MiB from an authorized client', async function () {
+    for (const [length, expected] of [
+      [1024 * 1024, 'open'],
+      [1024 * 1024 + 1, 'ended'],
+    ] as Array<[number, string]>) {
+      const { socket, next, duplex } = setup();
+      const internals = socket as unknown as {
+        _deviceId: () => Promise<Buffer>;
+        _acceptConnection: () => Promise<boolean>;
+      };
+      internals._deviceId = () => Promise.resolve(Buffer.from('device::\x00'));
+      await internals._acceptConnection();
+      await next(Packet.A_CNXN);
+      const result = outcome(socket);
+      duplex.causeRead(header(Packet.A_WRTE, length));
+      expect(await result).to.equal(expected);
+      socket.end();
     }
   });
 });

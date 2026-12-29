@@ -21,6 +21,8 @@ const debug = d('adb:tcpusb:socket');
 const UINT32_MAX = 0xffffffff;
 // adb's own MAX_PAYLOAD. A stream has one packet in flight, so this bounds throughput per round trip.
 const MAX_PAYLOAD = 1024 * 1024;
+// For the banner, the signature and the public key of a client that isn't authorized yet. A key has about 700 bytes.
+const MAX_AUTH_PAYLOAD = 8 * 1024;
 const AUTH_TOKEN = 1;
 const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
@@ -139,6 +141,7 @@ export default class Socket extends EventEmitter {
         return this.end();
       })
       .on('end', this.end.bind(this));
+    this.reader.maxLength = MAX_AUTH_PAYLOAD;
     this.remoteAddress = this.socket.remoteAddress;
     this.token = undefined;
     this.signature = undefined;
@@ -289,6 +292,7 @@ export default class Socket extends EventEmitter {
   private _acceptConnection(): Promise<boolean> {
     return this._deviceId().then((id) => {
       this.authorized = true;
+      this.reader.maxLength = MAX_PAYLOAD;
       debug('O:A_CNXN');
       return this.write(Packet.assemble(Packet.A_CNXN, Packet.swap32(this.version), this.maxPayload, id));
     });

@@ -20,13 +20,14 @@ import ExtendedPublicKey from '../ExtendedPublicKey';
 const BigInteger = forge.jsbn.BigInteger;
 
 export default class Auth {
-  private static RE = /^((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)\0?( .*|)\s*$/;
+  // Matched after trimEnd(): with a \s* at the end, a long run of spaces would take quadratic time.
+  private static RE = /^((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)\0?( .*)?$/;
   public static parsePublicKey(buffer: string): Promise<ExtendedPublicKey> {
     return new Promise(function (resolve, reject) {
-      const match = Auth.RE.exec(buffer);
+      const match = Auth.RE.exec(buffer.trimEnd());
       if (match) {
         const struct = Buffer.from(match[1], 'base64');
-        const comment = match[2].trim();
+        const comment = (match[2] ?? '').trim();
         return resolve(Auth.readPublicKeyFromStruct(struct, comment));
       } else {
         return reject(new Error('Unrecognizable public key format'));
