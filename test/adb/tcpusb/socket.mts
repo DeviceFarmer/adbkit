@@ -356,6 +356,56 @@ describe('TcpUsb Socket known public keys', function () {
     const result = await authenticate([], sign(client.privateKey), adbPublicKey(other.publicKey));
     expect(result).to.deep.equal({ outcome: 'ended', errors: [] });
   });
+  it('should check only the first signature against the known keys', async function () {
+    const client = pair();
+    let checks = 0;
+    const known = Object.defineProperty({ ...pair().publicKey }, 'n', {
+      get: () => {
+        checks++;
+        return client.publicKey.n;
+      },
+    });
+    const { socket, next, receive } = setup('127.0.0.1', { knownPublicKeys: [known] } as unknown as SocketOptions);
+    (socket as unknown as { token: Buffer }).token = token;
+    for (let i = 0; i < 5; i++) {
+      receive(Packet.A_AUTH, 2, 0, Buffer.from('no signature'));
+      await next(Packet.A_AUTH);
+    }
+    expect(checks).to.equal(1);
+    socket.end();
+  });
+
+  it('should answer 100 packets of a client that is not authorized, then close', async function () {
+    const { socket, next, receive } = setup();
+    (socket as unknown as { authorized: boolean }).authorized = false;
+    const ended = new Promise((resolve) => socket.once('end', () => resolve('ended')));
+    for (let i = 0; i < 100; i++) {
+      receive(Packet.A_SYNC, 1, 0);
+      await next(Packet.A_SYNC);
+    }
+    receive(Packet.A_SYNC, 1, 0);
+    expect(await Promise.race([ended, next(Packet.A_SYNC)])).to.equal('ended');
+  });
+
+  it('should call the auth handler once per connection', async function () {
+    const client = pair();
+    let calls = 0;
+    const auth = () => {
+      calls++;
+      return new Promise<void>(() => undefined);
+    };
+    const { socket, next, receive } = setup('127.0.0.1', { auth });
+    (socket as unknown as { token: Buffer }).token = token;
+    receive(Packet.A_AUTH, 2, 0, sign(client.privateKey));
+    await next(Packet.A_AUTH);
+    for (let i = 0; i < 5; i++) {
+      receive(Packet.A_AUTH, 3, 0, adbPublicKey(client.publicKey));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).to.equal(1);
+    socket.end();
+  });
+
   it('should not accept a signature that was changed', async function () {
     const client = pair();
     const signature = sign(client.privateKey);

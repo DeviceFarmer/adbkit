@@ -23,6 +23,8 @@ const UINT32_MAX = 0xffffffff;
 const MAX_PAYLOAD = 1024 * 1024;
 // For the banner, the signature and the public key of a client that isn't authorized yet. A key has about 700 bytes.
 const MAX_AUTH_PAYLOAD = 8 * 1024;
+// adb sends its banner, a signature for each of its keys and a public key. We answer each, also if nobody reads it.
+const MAX_AUTH_PACKETS = 100;
 const AUTH_TOKEN = 1;
 const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
@@ -115,6 +117,8 @@ export default class Socket extends EventEmitter {
   private remoteAddress?: string;
   private token?: Buffer;
   private signature?: Buffer;
+  private keyReceived = false;
+  private authPackets = 0;
   public version = 1;
   public maxPayload = 4096;
   /** adb's `delayed_ack`: on when the client's banner lists it; we list it back. */
@@ -190,6 +194,9 @@ export default class Socket extends EventEmitter {
   }
 
   private _dispatch(packet: Packet): Promise<boolean> {
+    if (!this.authorized && ++this.authPackets > MAX_AUTH_PACKETS) {
+      throw new Socket.AuthError('Too many packets before authorization');
+    }
     switch (packet.command) {
       case Packet.A_SYNC:
         return Promise.resolve(this._handleSyncPacket());
@@ -234,18 +241,17 @@ export default class Socket extends EventEmitter {
     debug('I:A_AUTH', packet);
     switch (packet.arg0) {
       case AUTH_SIGNATURE: {
-        // Store first signature, ignore the rest
         if (packet.data) debug(`Received signature '${packet.data.toString('base64')}'`);
+        // Only the first signature counts. Checking takes time, so a client can't have it done over and over.
         if (!this.signature) {
+          if (!packet.data?.length) {
+            throw new Socket.AuthError('Missing signature');
+          }
           this.signature = packet.data;
-        }
-        if (!this.signature?.length) {
-          throw new Socket.AuthError('Missing signature');
-        }
-
-        for (const key of this.options.knownPublicKeys ?? []) {
-          // If signature matches one of the known public keys, we can safely accept the connection
-          if (verifies(key, this.token, this.signature)) return this._acceptConnection();
+          for (const key of this.options.knownPublicKeys ?? []) {
+            // If signature matches one of the known public keys, we can safely accept the connection
+            if (verifies(key, this.token, this.signature)) return this._acceptConnection();
+          }
         }
 
         debug('O:A_AUTH');
@@ -259,6 +265,11 @@ export default class Socket extends EventEmitter {
         if (!packet.data || packet.data.length < 2) {
           throw new Socket.AuthError('Empty RSA public key');
         }
+        // The auth handler may take long, and gets one key per connection
+        if (this.keyReceived) {
+          return Promise.resolve(false);
+        }
+        this.keyReceived = true;
         debug(`Received RSA public key '${packet.data.toString('base64')}'`);
         return Auth.parsePublicKey(this._skipNull(packet.data).toString())
           .then((key) => {
